@@ -26,6 +26,31 @@ from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_ca
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
 
+# STEER-RATE patch: Toyota 方向盤轉速避錯門檻 100 -> 75 / Toyota steer-rate fault-avoidance threshold
+import opendbc.car.toyota.carcontroller as _toyota_cc  # noqa: E402
+if _toyota_cc.MAX_STEER_RATE == 100:
+  _toyota_cc.MAX_STEER_RATE = 75
+else:
+  cloudlog.warning(f'STEER-RATE patch: MAX_STEER_RATE is {_toyota_cc.MAX_STEER_RATE}, not 100; left unchanged')
+
+# BSM-D2 patch: BLINDSPOTD2 是有正負號、緩慢漂移的數值（-10..+6），不是有沒有車；負數讀成 246~255 會變成一直有車。只看 D1。
+# BLINDSPOTD2 is a slowly drifting signed value, not a zone code; negatives read as 246-255 and latch the blind spot. Use D1 only.
+try:
+  from opendbc.sunnypilot.car.toyota.enhanced_bsm import EnhancedBsmCarState as _EBsm
+  _ebsm_update = _EBsm.update
+
+  class _BsmD1Only:
+    def __init__(self, cp):
+      debug = cp.vl_all["DEBUG"]
+      # 直接用鍵讀：還沒收到回覆時 defaultdict 會給空清單，複製成一般 dict 會 KeyError / index directly, a plain dict copy raises before the first reply
+      side = debug["BLINDSPOTSIDE"]
+      self.vl_all = {"DEBUG": {"BLINDSPOTSIDE": side, "SERVICE_ID": debug["SERVICE_ID"],
+                               "BLINDSPOTD1": debug["BLINDSPOTD1"], "BLINDSPOTD2": [0] * len(side)}}
+
+  _EBsm.update = lambda self, cp: _ebsm_update(self, _BsmD1Only(cp))
+except (ImportError, AttributeError) as e:
+  cloudlog.warning(f'BSM-D2 patch: not applied: {e}')
+
 REPLAY = "REPLAY" in os.environ
 
 EventName = log.OnroadEvent.EventName
